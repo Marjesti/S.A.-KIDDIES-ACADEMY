@@ -3,6 +3,59 @@ let activeSessionId = null;
 let allStudents = [];
 let allClasses = [];
 
+// RESULT VISIBILITY RULE FOR COMMENTS
+// Averages and positions shown to staff while writing comments count results
+// that are APPROVED or PUBLISHED. Pending results are not counted yet.
+// (The printed report card and parent pages still use PUBLISHED results only.)
+const COUNTED_STATUSES = ['approved', 'published'];
+
+function esc(value) {
+  return String(value ?? '').replace(/[&<>'"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
+}
+
+// Loads every result for the given students in the active session.
+// Pages through the data because Supabase returns at most 1000 rows per request.
+async function fetchResultsForStudents(studentIds) {
+  if (!studentIds.length) return [];
+  const rows = [];
+  const PAGE = 1000;
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await supabaseClient.from('results')
+      .select('student_id, total_score, status')
+      .eq('school_id', currentSchoolId).eq('session_id', activeSessionId)
+      .in('student_id', studentIds)
+      .order('id', { ascending: true })
+      .range(from, from + PAGE - 1);
+    if (error || !data) break;
+    rows.push(...data);
+    if (data.length < PAGE) break;
+  }
+  return rows;
+}
+
+// Average + class position per student, from approved/published results only.
+function computeAveragesAndRanks(results) {
+  const scores = {};
+  let pending = 0;
+  results.forEach((r) => {
+    const status = String(r.status || '').trim().toLowerCase();
+    if (!COUNTED_STATUSES.includes(status)) { pending += 1; return; }
+    if (r.total_score === null || r.total_score === undefined) return;
+    (scores[r.student_id] = scores[r.student_id] || []).push(Number(r.total_score));
+  });
+  const totals = Object.entries(scores).map(([id, list]) => ({
+    id: Number(id), average: list.reduce((a, b) => a + b, 0) / list.length, count: list.length,
+  })).sort((a, b) => b.average - a.average);
+  const averageById = {}, ranks = {}, countById = {};
+  let rank = 0, prevAvg = null, seen = 0;
+  totals.forEach((t) => {
+    seen++;
+    if (t.average !== prevAvg) { rank = seen; prevAvg = t.average; }
+    ranks[t.id] = rank; averageById[t.id] = t.average; countById[t.id] = t.count;
+  });
+  return { averageById, ranks, countById, ranked: totals.length, pending };
+}
+
 async function loadAcademicsPage() {
   const { profile } = await requireSession();
   renderShell({ active: 'academics', profile });
@@ -14,7 +67,7 @@ async function refreshAcademicsView() {
   const [{ data: sessions }, { data: students }, { data: classes }] = await Promise.all([
     supabaseClient.from('academic_sessions').select('id, year_label, term, is_active, start_date, end_date')
       .eq('school_id', currentSchoolId).order('created_at', { ascending: false }),
-    supabaseClient.from('students').select('id, name, classes ( name )').eq('school_id', currentSchoolId).order('name'),
+    supabaseClient.from('students').select('id, name, classes ( id, name )').eq('school_id', currentSchoolId).order('name'),
     supabaseClient.from('classes').select('id, name').eq('school_id', currentSchoolId).order('name'),
   ]);
 
@@ -123,14 +176,16 @@ function filterNotesStudentSearch() {
 
   const matches = allStudents.filter((s) => s.name.toLowerCase().includes(term)).slice(0, 8);
   resultsEl.innerHTML = matches.length ? matches.map((s) => `
-    <div class="queue-row" style="cursor:pointer;" onclick="loadStudentNotesForm(${s.id}, '${s.name.replace(/'/g, "\\'")}')">
-      <span>${s.name}</span>
-      <span class="text-muted">${s.classes?.name || 'Unassigned'}</span>
+    <div class="queue-row" style="cursor:pointer;" onclick="loadStudentNotesForm(${s.id})">
+      <span>${esc(s.name)}</span>
+      <span class="text-muted">${esc(s.classes?.name || 'Unassigned')}</span>
     </div>
   `).join('') : `<p class="text-muted" style="font-size:13.5px; padding:8px 0;">No matches.</p>`;
 }
 
-async function loadStudentNotesForm(studentId, studentName) {
+async function loadStudentNotesForm(studentId) {
+  const student = allStudents.find((x) => x.id === studentId);
+  const studentName = student?.name || 'Student';
   document.getElementById('notes-student-results').innerHTML = '';
   document.getElementById('notes-student-search').value = '';
 
@@ -139,12 +194,25 @@ async function loadStudentNotesForm(studentId, studentName) {
     .eq('student_id', studentId).eq('session_id', activeSessionId).maybeSingle();
 
   const n = notes || {};
+
+  // Context for writing remarks: average + position from approved/published results
+  let contextLine = '<span class="text-muted">This student has no class yet, so no average is available.</span>';
+  const classId = student?.classes?.id;
+  if (classId) {
+    const classIds = allStudents.filter((x) => x.classes?.id === classId).map((x) => x.id);
+    const stats = computeAveragesAndRanks(await fetchResultsForStudents(classIds));
+    const avg = stats.averageById[studentId];
+    contextLine = avg === undefined
+      ? '<span class="text-muted">No approved or published results for this student yet.</span>'
+      : `<strong>Average: ${avg.toFixed(1)}%</strong> &middot; <strong>Position: ${ordinal(stats.ranks[studentId])}</strong> of ${stats.ranked} <span class="text-muted">(${stats.countById[studentId]} approved/published subject${stats.countById[studentId] === 1 ? '' : 's'}${stats.pending ? '; ' + stats.pending + ' pending result' + (stats.pending === 1 ? '' : 's') + ' in the class not counted yet' : ''})</span>`;
+  }
   const ratingOptions = (current) => [1, 2, 3, 4, 5].map((v) =>
     `<option value="${v}" ${current === v ? 'selected' : ''}>${v}</option>`).join('');
 
   document.getElementById('notes-form-container').innerHTML = `
     <div class="form-panel open" style="margin-top:14px;">
-      <p style="font-weight:600; margin-bottom:10px;">${studentName}</p>
+      <p style="font-weight:600; margin-bottom:4px;">${esc(studentName)}</p>
+      <p style="font-size:13.5px; margin-bottom:10px;">${contextLine}</p>
       <div class="form-grid">
         <div class="field"><label>Days school opened</label><input type="number" id="notes-days-opened" value="${n.days_opened ?? ''}"></div>
         <div class="field"><label>Days present</label><input type="number" id="notes-days-present" value="${n.days_present ?? ''}"></div>
@@ -160,8 +228,8 @@ async function loadStudentNotesForm(studentId, studentName) {
         <div class="field"><label>Initiative</label><select id="notes-initiative"><option value="">--</option>${ratingOptions(n.initiative)}</select></div>
         <div class="field"><label>Attitude to school</label><select id="notes-attitude"><option value="">--</option>${ratingOptions(n.attitude_to_school)}</select></div>
       </div>
-      <div class="field"><label>Headteacher/Principal's remarks</label><input type="text" id="notes-headteacher-remark" value="${n.headteacher_remark || ''}"></div>
-      <div class="field"><label>Teacher's remark</label><input type="text" id="notes-teacher-remark" value="${n.teacher_remark || ''}"></div>
+      <div class="field"><label>Headteacher/Principal's remarks</label><input type="text" id="notes-headteacher-remark" value="${esc(n.headteacher_remark || '')}" data-original="${esc(n.headteacher_remark || '')}"></div>
+      <div class="field"><label>Teacher's remark</label><input type="text" id="notes-teacher-remark" value="${esc(n.teacher_remark || '')}" data-original="${esc(n.teacher_remark || '')}"></div>
       <button class="btn-gold" onclick="saveStudentNotes(${studentId})">Save</button>
       <div id="notes-error" class="error-banner"></div>
       <div id="notes-success" class="error-banner" style="background:#E8F3EA; color:#3A7D44;"></div>
@@ -188,9 +256,14 @@ async function saveStudentNotes(studentId) {
     politeness: numOrNull(val('notes-politeness')),
     initiative: numOrNull(val('notes-initiative')),
     attitude_to_school: numOrNull(val('notes-attitude')),
-    headteacher_remark: val('notes-headteacher-remark').trim() || null,
-    teacher_remark: val('notes-teacher-remark').trim() || null,
   };
+
+  // Only send a remark if THIS user changed it. Otherwise a form that was opened
+  // before someone else wrote a remark would overwrite (or blank) their work.
+  const ht = document.getElementById('notes-headteacher-remark');
+  const tr = document.getElementById('notes-teacher-remark');
+  if (ht.value.trim() !== (ht.dataset.original || '').trim()) payload.headteacher_remark = ht.value.trim() || null;
+  if (tr.value.trim() !== (tr.dataset.original || '').trim()) payload.teacher_remark = tr.value.trim() || null;
 
   const { error } = await supabaseClient
     .from('student_term_notes')
@@ -201,6 +274,7 @@ async function saveStudentNotes(studentId) {
   errEl.classList.remove('visible'); okEl.classList.remove('visible');
 
   if (error) { errEl.textContent = error.message; errEl.classList.add('visible'); return; }
+  ht.dataset.original = ht.value; tr.dataset.original = tr.value;
   okEl.textContent = 'Saved.'; okEl.classList.add('visible');
   showSuccessToast('Notes saved');
 }
@@ -268,39 +342,20 @@ async function loadHeadteacherRemarksForClass() {
 
   container.innerHTML = `<div class="empty-state">Loading class...</div>`;
 
-  const [{ data: students }, { data: results }, { data: notes }] = await Promise.all([
-    supabaseClient.from('students').select('id, name').eq('class_id', classId).order('name'),
-    supabaseClient.from('results').select('student_id, total_score')
-      .eq('school_id', currentSchoolId).eq('session_id', activeSessionId),
-    supabaseClient.from('student_term_notes').select('student_id, headteacher_remark')
-      .eq('school_id', currentSchoolId).eq('session_id', activeSessionId),
+  const { data: students } = await supabaseClient.from('students').select('id, name').eq('class_id', classId).order('name');
+  const classStudents = students || [];
+  const studentIdList = classStudents.map((x) => x.id);
+
+  const [classResults, { data: notes }] = await Promise.all([
+    fetchResultsForStudents(studentIdList),
+    studentIdList.length
+      ? supabaseClient.from('student_term_notes').select('student_id, headteacher_remark')
+          .eq('school_id', currentSchoolId).eq('session_id', activeSessionId).in('student_id', studentIdList)
+      : Promise.resolve({ data: [] }),
   ]);
 
-  const classStudents = students || [];
-  const studentIds = new Set(classStudents.map((s) => s.id));
-  const classResults = (results || []).filter((r) => studentIds.has(r.student_id));
-
-  // Average per student, using only results that belong to this class
-  const byStudent = {};
-  classResults.forEach((r) => {
-    if (r.total_score === null || r.total_score === undefined) return;
-    if (!byStudent[r.student_id]) byStudent[r.student_id] = [];
-    byStudent[r.student_id].push(Number(r.total_score));
-  });
-  const totals = Object.entries(byStudent).map(([id, scores]) => ({
-    id: Number(id),
-    average: scores.reduce((a, b) => a + b, 0) / scores.length,
-  })).sort((a, b) => b.average - a.average);
-
-  const ranks = {};
-  let rank = 0, prevAvg = null, seen = 0;
-  totals.forEach((t) => {
-    seen++;
-    if (t.average !== prevAvg) { rank = seen; prevAvg = t.average; }
-    ranks[t.id] = rank;
-  });
-  const averageById = {};
-  totals.forEach((t) => { averageById[t.id] = t.average; });
+  // Average and position use APPROVED + PUBLISHED results (pending are not counted)
+  const { averageById, ranks, pending } = computeAveragesAndRanks(classResults);
 
   const remarkById = {};
   (notes || []).forEach((n) => { remarkById[n.student_id] = n.headteacher_remark; });
@@ -315,39 +370,41 @@ async function loadHeadteacherRemarksForClass() {
       remark: remarkById[s.id] || null,
     })),
     showCompleted: false,
+    pending,
   };
 
   renderHeadteacherRemarksList();
 }
 
 function renderHeadteacherRemarksList() {
-  const { students, showCompleted } = htRemarksData;
+  const { students, showCompleted, pending } = htRemarksData;
   const remaining = students.filter((s) => !s.remark);
   const completed = students.filter((s) => s.remark);
 
   const remainingRows = remaining.length ? remaining.map((s) => `
     <div class="panel" style="margin-bottom:10px;">
       <div style="display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap; gap:4px 12px; margin-bottom:8px;">
-        <strong>${s.name}</strong>
+        <strong>${esc(s.name)}</strong>
         <span class="text-muted" style="font-size:13px;">
-          ${s.average !== null ? 'Average: ' + s.average.toFixed(1) + '%' : 'No scored results yet'}
+          ${s.average !== null ? 'Average: ' + s.average.toFixed(1) + '%' : 'No approved results yet'}
           ${s.position !== null ? ' &middot; Position: ' + ordinal(s.position) : ''}
         </span>
       </div>
-      <textarea id="ht-remark-${s.id}" rows="2" style="width:100%; padding:10px; border-radius:var(--radius-sm); border:1px solid var(--border-soft); font-family:inherit; font-size:14px;" placeholder="Write a remark for ${s.name}..."></textarea>
+      <textarea id="ht-remark-${s.id}" rows="2" style="width:100%; padding:10px; border-radius:var(--radius-sm); border:1px solid var(--border-soft); font-family:inherit; font-size:14px;" placeholder="Write a remark for ${esc(s.name)}..."></textarea>
       <button class="btn-gold" style="margin-top:8px;" onclick="saveHeadteacherRemark(${s.id})">Save comment</button>
     </div>
   `).join('') : `<div class="empty-state">Every student in this class has a remark. Nice work.</div>`;
 
   const completedRows = completed.map((s) => `
     <div class="queue-row">
-      <span>${s.name}</span>
-      <span class="text-muted" style="max-width:60%; text-align:right;">${s.remark}</span>
+      <span>${esc(s.name)}</span>
+      <span class="text-muted" style="max-width:60%; text-align:right;">${esc(s.remark)}</span>
     </div>
   `).join('');
 
   document.getElementById('ht-remarks-container').innerHTML = `
-    <p style="font-weight:600; font-size:14px; margin-bottom:10px;">${remaining.length} of ${students.length} remaining</p>
+    <p style="font-weight:600; font-size:14px; margin-bottom:4px;">${remaining.length} of ${students.length} remaining</p>
+    <p class="text-muted" style="font-size:12.5px; margin-bottom:10px;">Averages and positions use approved and published results.${pending ? ` ${pending} pending result${pending === 1 ? '' : 's'} in this class not counted yet.` : ''}</p>
     ${remainingRows}
     ${completed.length ? `
       <div class="panel" style="margin-top:14px;">

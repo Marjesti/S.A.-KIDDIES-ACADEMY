@@ -6,6 +6,40 @@ function firstName(name) {
   return (name || '').trim().split(/\s+/)[0] || '';
 }
 
+// Supabase returns at most 1000 rows per request. The old overview asked for all
+// results in one request, so it only ever saw an arbitrary 1000 of them: the
+// Pending card counted pending rows among those 1000 (682) and the Approval
+// queue (which had no session filter) filled up to exactly 1000. Load in pages.
+async function fetchAllOverviewResults(schoolId, sessionId) {
+  const PAGE = 1000;
+  const rows = [];
+  for (let from = 0; ; from += PAGE) {
+    let query = supabaseClient
+      .from('results')
+      .select('status, total_score, students ( classes ( name ) )')
+      .eq('school_id', schoolId);
+    if (sessionId) query = query.eq('session_id', sessionId);
+    const { data, error } = await query
+      .order('id', { ascending: true })
+      .range(from, from + PAGE - 1);
+    if (error) { console.error('Could not load results', error); break; }
+    rows.push(...(data || []));
+    if (!data || data.length < PAGE) break;
+  }
+  return rows;
+}
+
+// Same rule as the Results queue page: anything that is not approved or
+// published counts as pending.
+function overviewStatus(status) {
+  const value = String(status ?? '').trim().toLowerCase();
+  return value === 'approved' || value === 'published' ? value : 'pending';
+}
+
+function overviewEsc(value) {
+  return String(value ?? '').replace(/[&<>'"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
+}
+
 async function loadOverview() {
   const { profile } = await requireSession();
   renderShell({ active: 'overview', profile });
@@ -40,30 +74,25 @@ async function loadOverview() {
     supabaseClient.from('teachers').select('id', { count: 'exact', head: true }).eq('school_id', schoolId),
   ]);
 
-  // Results for average score + pending count (scoped to active session if there is one)
-  let resultsQuery = supabaseClient.from('results').select('status, total_score').eq('school_id', schoolId);
-  if (activeSession) resultsQuery = resultsQuery.eq('session_id', activeSession.id);
-  const { data: results } = await resultsQuery;
+  // ONE complete, session-scoped load of results. The pending card, the average
+  // and the approval queue are all derived from this same list, so they can
+  // never disagree with each other (or with the Results queue page).
+  const results = await fetchAllOverviewResults(schoolId, activeSession?.id);
 
-  const pendingCount = (results || []).filter((r) => r.status === 'pending').length;
-  const scored = (results || []).filter((r) => r.total_score !== null && r.total_score !== undefined);
+  const pendingResults = results.filter((r) => overviewStatus(r.status) === 'pending');
+  const pendingCount = pendingResults.length;
+  const scored = results.filter((r) => r.total_score !== null && r.total_score !== undefined);
   const averageScore = scored.length
     ? (scored.reduce((sum, r) => sum + Number(r.total_score), 0) / scored.length)
     : null;
 
-  // Approval queue: group pending results by class, via students -> classes
-  const { data: pendingRows } = await supabaseClient
-    .from('results')
-    .select('id, students ( name, classes ( name ) )')
-    .eq('school_id', schoolId)
-    .eq('status', 'pending');
-
+  // Approval queue: pending results grouped by class, biggest first
   const groupCounts = {};
-  (pendingRows || []).forEach((row) => {
+  pendingResults.forEach((row) => {
     const className = row.students?.classes?.name || 'Unassigned class';
     groupCounts[className] = (groupCounts[className] || 0) + 1;
   });
-  const groupEntries = Object.entries(groupCounts);
+  const groupEntries = Object.entries(groupCounts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 
   renderOverviewBody({
     adminFirstName: firstName(profile.name),
@@ -113,7 +142,7 @@ function renderOverviewBody(data) {
 
   const queueHtml = groupEntries.length ? groupEntries.map(([className, count]) => `
     <div class="queue-row">
-      <span><span class="queue-dot" style="background: var(--gold)"></span>${className}</span>
+      <span><span class="queue-dot" style="background: var(--gold)"></span>${overviewEsc(className)}</span>
       <span>${count} record${count === 1 ? '' : 's'}</span>
     </div>
   `).join('') : `<div class="empty-state">No results are waiting for review right now.</div>`;

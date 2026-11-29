@@ -289,8 +289,8 @@ function reportCardHtml(student, stats, token, verifyUrl) {
       </div>
 
       <div class="report-remarks">
-        <p><strong>Headteacher/Principal's remarks:</strong> ${notes.headteacher_remark || '_______________________________________________'}</p>
-        <p><strong>Teacher's remark:</strong> ${notes.teacher_remark || '_______________________________________________'}</p>
+        <p><strong>Headteacher/Principal's remarks:</strong> ${notes.headteacher_remark ? escapeHtml(notes.headteacher_remark) : '_______________________________________________'}</p>
+        <p><strong>Teacher's remark:</strong> ${notes.teacher_remark ? escapeHtml(notes.teacher_remark) : '_______________________________________________'}</p>
       </div>
       ${(() => {
         const cls = currentClasses.find((c) => String(c.id) === String(selectedClassId));

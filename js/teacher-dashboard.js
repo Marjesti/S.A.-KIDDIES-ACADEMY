@@ -1167,6 +1167,34 @@ async function approveAsFormMaster(id) {
   showSuccessToast('Result approved');
 }
 
+// RESULT VISIBILITY RULE FOR COMMENTS: averages/positions use APPROVED + PUBLISHED
+// results. Pending results are not counted yet.
+const FM_COUNTED_STATUSES = ['approved', 'published'];
+
+function fmOrdinal(n) {
+  const s = ['th', 'st', 'nd', 'rd'];
+  const v = n % 100;
+  return n + (s[(v - 20) % 10] || s[v] || s[0]);
+}
+
+// Loads all results for the form master's class (paged: Supabase caps a request at 1000 rows).
+async function fetchFormMasterClassResults(studentIds) {
+  const rows = [];
+  const PAGE = 1000;
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await supabaseClient.from('results')
+      .select('student_id, total_score, status')
+      .eq('session_id', activeSession.id)
+      .in('student_id', studentIds)
+      .order('id', { ascending: true })
+      .range(from, from + PAGE - 1);
+    if (error || !data) break;
+    rows.push(...data);
+    if (data.length < PAGE) break;
+  }
+  return rows;
+}
+
 function renderFormMasterNotesPanel() {
   const classId = teacherRecord.form_master_class_id;
   const inClass = myStudents.filter((s) => s.classes?.id === classId);
@@ -1201,8 +1229,35 @@ async function loadFormMasterNotesForm() {
   const ratingOptions = (current) => [1, 2, 3, 4, 5].map((v) =>
     `<option value="${v}" ${current === v ? 'selected' : ''}>${v}</option>`).join('');
 
+  // Average + position from approved/published results, for writing the remark
+  const classStudentIds = myStudents
+    .filter((s) => String(s.classes?.id) === String(teacherRecord.form_master_class_id))
+    .map((s) => s.id);
+  const classResults = classStudentIds.length ? await fetchFormMasterClassResults(classStudentIds) : [];
+  const scores = {};
+  let pendingCount = 0;
+  classResults.forEach((r) => {
+    const status = String(r.status || '').trim().toLowerCase();
+    if (!FM_COUNTED_STATUSES.includes(status)) { pendingCount += 1; return; }
+    if (r.total_score === null || r.total_score === undefined) return;
+    (scores[r.student_id] = scores[r.student_id] || []).push(Number(r.total_score));
+  });
+  const ranked = Object.entries(scores)
+    .map(([id, list]) => ({ id: String(id), average: list.reduce((a, b) => a + b, 0) / list.length, count: list.length }))
+    .sort((a, b) => b.average - a.average);
+  let position = null, prevAvg = null;
+  ranked.forEach((t, i) => {
+    if (t.average !== prevAvg) { position = i + 1; prevAvg = t.average; }
+    t.position = position;
+  });
+  const mine = ranked.find((t) => t.id === String(studentId));
+  const contextLine = mine
+    ? `<strong>Average: ${mine.average.toFixed(1)}%</strong> &middot; <strong>Position: ${fmOrdinal(mine.position)}</strong> of ${ranked.length} <span class="text-muted">(${mine.count} approved/published subject${mine.count === 1 ? '' : 's'}${pendingCount ? '; ' + pendingCount + ' pending result' + (pendingCount === 1 ? '' : 's') + ' in the class not counted yet' : ''})</span>`
+    : '<span class="text-muted">No approved or published results for this student yet.</span>';
+
   container.innerHTML = `
     <div class="form-panel open">
+      <p style="font-size:13.5px; margin-bottom:10px;">${contextLine}</p>
       <div class="form-grid">
         <div class="field"><label>Days school opened</label><input type="number" id="fm-days-opened" value="${n.days_opened ?? ''}"></div>
         <div class="field"><label>Days present</label><input type="number" id="fm-days-present" value="${n.days_present ?? ''}"></div>
@@ -1218,8 +1273,8 @@ async function loadFormMasterNotesForm() {
         <div class="field"><label>Initiative</label><select id="fm-initiative"><option value="">--</option>${ratingOptions(n.initiative)}</select></div>
         <div class="field"><label>Attitude to school</label><select id="fm-attitude"><option value="">--</option>${ratingOptions(n.attitude_to_school)}</select></div>
       </div>
-      <div class="field"><label>Headteacher/Principal's remarks</label><input type="text" id="fm-headteacher-remark" value="${n.headteacher_remark || ''}"></div>
-      <div class="field"><label>Teacher's remark</label><input type="text" id="fm-teacher-remark" value="${n.teacher_remark || ''}"></div>
+      <div class="field"><label>Headteacher/Principal's remarks (set by admin)</label><div class="text-muted" style="font-size:13.5px;">${n.headteacher_remark ? teacherEsc(n.headteacher_remark) : 'Not written yet.'}</div></div>
+      <div class="field"><label>Teacher's remark</label><input type="text" id="fm-teacher-remark" value="${teacherEsc(n.teacher_remark || '')}" data-original="${teacherEsc(n.teacher_remark || '')}"></div>
       <button class="btn-gold" onclick="saveFormMasterNotes(${studentId})">Save</button>
       <div id="fm-notes-error" class="error-banner"></div>
       <div id="fm-notes-success" class="error-banner" style="background:#E8F3EA; color:#3A7D44;"></div>
@@ -1245,9 +1300,15 @@ async function saveFormMasterNotes(studentId) {
     politeness: numOrNull(val('fm-politeness')),
     initiative: numOrNull(val('fm-initiative')),
     attitude_to_school: numOrNull(val('fm-attitude')),
-    headteacher_remark: val('fm-headteacher-remark').trim() || null,
-    teacher_remark: val('fm-teacher-remark').trim() || null,
   };
+
+  // The headteacher remark is admin-only, so it is never sent from here. The
+  // teacher's remark is only sent if it was actually changed, so a stale form
+  // cannot overwrite a newer remark.
+  const trInput = document.getElementById('fm-teacher-remark');
+  if (trInput.value.trim() !== (trInput.dataset.original || '').trim()) {
+    payload.teacher_remark = trInput.value.trim() || null;
+  }
 
   const { error } = await supabaseClient
     .from('student_term_notes').upsert(payload, { onConflict: 'student_id,session_id' });
@@ -1256,6 +1317,7 @@ async function saveFormMasterNotes(studentId) {
   const okEl = document.getElementById('fm-notes-success');
   errEl.classList.remove('visible'); okEl.classList.remove('visible');
   if (error) { errEl.textContent = error.message; errEl.classList.add('visible'); return; }
+  trInput.dataset.original = trInput.value;
   okEl.textContent = 'Saved.'; okEl.classList.add('visible');
   showSuccessToast('Notes saved');
 }
