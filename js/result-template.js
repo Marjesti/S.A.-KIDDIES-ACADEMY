@@ -94,21 +94,55 @@ async function onClassChange() {
   document.getElementById('class-actions').style.display = 'block';
   document.getElementById('student-list').innerHTML = `<div class="empty-state">Loading class...</div>`;
 
-  const [{ data: students }, { data: results }, { data: notes }] = await Promise.all([
-    supabaseClient.from('students').select('id, name, admission_no, guardian_phone').eq('class_id', selectedClassId).order('name'),
-    supabaseClient.from('results')
+  const { data: students, error: studentsError } = await supabaseClient
+    .from('students').select('id, name, admission_no, guardian_phone')
+    .eq('class_id', selectedClassId).order('name');
+  if (studentsError) {
+    document.getElementById('student-list').innerHTML = `<div class="empty-state">Could not load students: ${escapeHtml(studentsError.message)}</div>`;
+    return;
+  }
+  classStudents = students || [];
+  const studentIdList = classStudents.map((s) => s.id);
+  if (!studentIdList.length) { classResults = []; classNotes = []; renderStudentList(); return; }
+
+  // Fetch ONLY this class's results/notes, in pages (Supabase caps a request at 1000 rows).
+  const [resultsRes, notesRes] = await Promise.all([
+    fetchAllPages((from, to) => supabaseClient.from('results')
       .select('student_id, subject_id, ca_score, exam_score, total_score, grade, status, subjects ( id, name )')
-      .eq('session_id', activeSession.id).eq('status', 'published'),
-    supabaseClient.from('student_term_notes').select('*').eq('session_id', activeSession.id),
+      .eq('school_id', currentSchoolId).eq('session_id', activeSession.id)
+      .in('student_id', studentIdList)
+      .order('id', { ascending: true }).range(from, to)),
+    fetchAllPages((from, to) => supabaseClient.from('student_term_notes').select('*')
+      .eq('school_id', currentSchoolId).eq('session_id', activeSession.id)
+      .in('student_id', studentIdList)
+      .order('id', { ascending: true }).range(from, to)),
   ]);
 
-  classStudents = students || [];
-  // Only keep results for students actually in this class
-  const studentIds = new Set(classStudents.map((s) => s.id));
-  classResults = (results || []).filter((r) => studentIds.has(r.student_id));
-  classNotes = notes || [];
+  if (resultsRes.error || notesRes.error) {
+    const msg = (resultsRes.error || notesRes.error).message;
+    document.getElementById('student-list').innerHTML = `<div class="empty-state">Could not load results: ${escapeHtml(msg)}</div>`;
+    return;
+  }
+
+  // Match status ignoring case/spaces, same as the rest of the app
+  classResults = resultsRes.rows.filter((r) => String(r.status ?? '').trim().toLowerCase() === 'published');
+  classNotes = notesRes.rows;
 
   renderStudentList();
+}
+
+// Runs a ranged query repeatedly until every row has been fetched.
+async function fetchAllPages(buildQuery) {
+  const PAGE = 1000;
+  const rows = [];
+  if (!buildQuery) return { rows, error: null };
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await buildQuery(from, from + PAGE - 1);
+    if (error) return { rows, error };
+    rows.push(...(data || []));
+    if (!data || data.length < PAGE) break;
+  }
+  return { rows, error: null };
 }
 
 function computeClassStats() {
