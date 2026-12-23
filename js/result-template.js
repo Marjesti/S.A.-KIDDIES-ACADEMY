@@ -220,6 +220,15 @@ async function getOrCreateToken(studentId) {
   return error ? null : created.token;
 }
 
+// Grade -> colour class (green for A+ down to red for F9). Falls back to the first letter.
+function gradeClass(grade) {
+  const g = String(grade || '').trim().toUpperCase();
+  const map = { 'A+': 'ap', 'A': 'a', 'B2': 'b2', 'B3': 'b3', 'C4': 'c4', 'C5': 'c5', 'C6': 'c6', 'D7': 'd7', 'E8': 'e8', 'F9': 'f9' };
+  if (map[g]) return map[g];
+  const byLetter = { A: 'a', B: 'b2', C: 'c5', D: 'd7', E: 'e8', F: 'f9' };
+  return byLetter[g.charAt(0)] || '';
+}
+
 function reportCardHtml(student, stats, token, verifyUrl) {
   const studentResults = classResults.filter((r) => r.student_id === student.id);
   const totals = stats.studentTotals.find((t) => t.studentId === student.id);
@@ -229,13 +238,15 @@ function reportCardHtml(student, stats, token, verifyUrl) {
 
   const rowsHtml = studentResults.length ? studentResults.map((r) => {
     const subjStats = stats.subjectStats[r.subject_id] || {};
+    const grade = r.grade || gradeFor(r.total_score);
+    const gc = gradeClass(grade);
     return `
       <tr>
-        <td>${r.subjects?.name || ''}</td>
+        <td class="subj">${escapeHtml(r.subjects?.name || '')}</td>
         <td>${r.ca_score ?? '--'}</td>
         <td>${r.exam_score ?? '--'}</td>
-        <td>${r.total_score ?? '--'}</td>
-        <td>${r.grade || gradeFor(r.total_score)}</td>
+        <td class="tot ${gc ? 't-' + gc : ''}">${r.total_score ?? '--'}</td>
+        <td>${grade ? `<span class="grade ${gc ? 'g-' + gc : ''}">${escapeHtml(grade)}</span>` : '--'}</td>
         <td>${subjStats.ranks?.[student.id] ? ordinal(subjStats.ranks[student.id]) : '--'}</td>
         <td>${subjStats.highest ?? '--'}</td>
         <td>${subjStats.lowest ?? '--'}</td>
@@ -245,24 +256,37 @@ function reportCardHtml(student, stats, token, verifyUrl) {
   const behaviorRow = (label, field) => `
     <tr><td>${label}</td><td style="text-align:center;">${notes[field] ?? '--'}</td></tr>`;
 
+  const gradeScale = [['90 - 100', 'A+'], ['80 - 89', 'A'], ['75 - 79', 'B2'], ['70 - 74', 'B3'], ['65 - 69', 'C4'], ['60 - 64', 'C5'], ['50 - 59', 'C6'], ['40 - 49', 'D7'], ['30 - 39', 'E8'], ['0 - 29', 'F9']]
+    .map(([range, g]) => `<tr><td>${range}</td><td><span class="grade sm g-${gradeClass(g)}">${g}</span></td></tr>`).join('');
+
+  const cls = currentClasses.find((c) => String(c.id) === String(selectedClassId));
+  const section = String(cls?.section || '').toLowerCase();
+  const isPrimary = section.includes('primary') || section.includes('nursery') || section.includes('pre-nursery') || section.includes('playgroup') || section === 'nur';
+  const signatureUrl = isPrimary ? schoolInfo.headteacher_signature_url : schoolInfo.principal_signature_url;
+  const signatoryLabel = isPrimary ? 'Headteacher' : 'Principal';
+
   return `
     <div class="report-card" data-student-id="${student.id}">
       <div class="report-header">
-        <div class="report-logo">${schoolInfo.logo_url ? `<img src="${schoolInfo.logo_url}${schoolInfo.logo_url.includes('?') ? '&' : '?'}cb=${Date.now()}" alt="logo">` : ''}</div>
+        <div class="report-logo">${schoolInfo.logo_url ? `<img src="${escapeAttribute(schoolInfo.logo_url)}${schoolInfo.logo_url.includes('?') ? '&' : '?'}cb=${Date.now()}" alt="logo">` : ''}</div>
         <div class="report-header-text">
-          <h1>${schoolInfo.name || 'School Name'}</h1>
-          ${schoolInfo.address ? `<p class="report-address">ADDRESS: ${schoolInfo.address}</p>` : ''}
-          ${schoolInfo.phone ? `<p class="report-phone">Tel.: ${schoolInfo.phone}</p>` : ''}
+          <h1>${escapeHtml(schoolInfo.name || 'School Name')}</h1>
+          ${schoolInfo.address ? `<p class="report-address">${escapeHtml(schoolInfo.address)}</p>` : ''}
+          ${schoolInfo.phone ? `<p class="report-phone">Tel.: ${escapeHtml(schoolInfo.phone)}</p>` : ''}
         </div>
       </div>
-      <h2 class="report-title">REPORT SHEET</h2>
+      <h2 class="report-title"><span>REPORT SHEET</span></h2>
+      <p class="report-subtitle">${escapeHtml(activeSession.year_label)} Academic Session &middot; ${escapeHtml(activeSession.term)}</p>
+
+      <div class="report-body">
       <div class="report-meta">
-        <span><strong>NAME:</strong> ${student.name}</span>
-        <span><strong>CLASS:</strong> ${className}</span>
-        <span><strong>POSITION:</strong> ${overallPosition ? ordinal(overallPosition) : '--'}</span>
-        <span><strong>TERM:</strong> ${activeSession.term}</span>
+        <div><label>Student name</label><b>${escapeHtml(student.name)}</b></div>
+        <div><label>Class</label><b>${escapeHtml(className)}</b></div>
+        <div><label>Position</label><b>${overallPosition ? ordinal(overallPosition) : '--'}</b></div>
+        <div><label>Term</label><b>${escapeHtml(activeSession.term)}</b></div>
       </div>
 
+      <div class="report-table-scroll">
       <table class="report-table">
         <thead>
           <tr>
@@ -272,6 +296,7 @@ function reportCardHtml(student, stats, token, verifyUrl) {
         </thead>
         <tbody>${rowsHtml}</tbody>
       </table>
+      </div>
 
       <div class="report-footer-grid">
         <div class="report-panel">
@@ -290,29 +315,20 @@ function reportCardHtml(student, stats, token, verifyUrl) {
 
         <div class="report-panel">
           <p class="report-panel-title">GRADE SYSTEM</p>
-          <table class="behavior-table">
-            <tr><td>90 - 100</td><td>A+</td></tr>
-            <tr><td>80 - 89</td><td>A</td></tr>
-            <tr><td>75 - 79</td><td>B2</td></tr>
-            <tr><td>70 - 74</td><td>B3</td></tr>
-            <tr><td>65 - 69</td><td>C4</td></tr>
-            <tr><td>60 - 64</td><td>C5</td></tr>
-            <tr><td>50 - 59</td><td>C6</td></tr>
-            <tr><td>40 - 49</td><td>D7</td></tr>
-            <tr><td>30 - 39</td><td>E8</td></tr>
-            <tr><td>0 - 29</td><td>F9</td></tr>
-          </table>
+          <table class="behavior-table">${gradeScale}</table>
         </div>
 
         <div class="report-panel">
           <p class="report-panel-title">SUMMARY</p>
+          <div class="summary-tiles">
+            <div><small>G. TOTAL</small><b>${totals?.total ?? '--'}</b></div>
+            <div><small>AVERAGE</small><b>${totals?.average ? totals.average.toFixed(1) + '%' : '--'}</b></div>
+          </div>
           <table class="behavior-table">
-            <tr><td>G. Total</td><td>${totals?.total ?? '--'}</td></tr>
-            <tr><td>Average</td><td>${totals?.average ? totals.average.toFixed(1) + '%' : '--'}</td></tr>
             <tr><td>Highest avg. in class</td><td>${stats.highestAvg !== null ? stats.highestAvg.toFixed(1) + '%' : '--'}</td></tr>
             <tr><td>Lowest avg. in class</td><td>${stats.lowestAvg !== null ? stats.lowestAvg.toFixed(1) + '%' : '--'}</td></tr>
           </table>
-          <p class="report-panel-title" style="margin-top:12px;">ATTENDANCE</p>
+          <p class="report-panel-title" style="margin-top:10px;">ATTENDANCE</p>
           <table class="behavior-table">
             <tr><td>Days opened</td><td>${notes.days_opened ?? '--'}</td></tr>
             <tr><td>Days present</td><td>${notes.days_present ?? '--'}</td></tr>
@@ -321,20 +337,17 @@ function reportCardHtml(student, stats, token, verifyUrl) {
           ${token ? `<div class="report-verification-block"><div class="report-qr" id="qr-${student.id}"></div><div class="report-verification-code"><strong>Result verification ID</strong><span>${escapeHtml(token)}</span></div></div>` : ''}
         </div>
       </div>
+      </div>
 
       <div class="report-remarks">
         <p><strong>Headteacher/Principal's remarks:</strong> ${notes.headteacher_remark ? escapeHtml(notes.headteacher_remark) : '_______________________________________________'}</p>
         <p><strong>Teacher's remark:</strong> ${notes.teacher_remark ? escapeHtml(notes.teacher_remark) : '_______________________________________________'}</p>
       </div>
-      ${(() => {
-        const cls = currentClasses.find((c) => String(c.id) === String(selectedClassId));
-        const section = String(cls?.section || '').toLowerCase();
-        const isPrimary = section.includes('primary') || section.includes('nursery') || section.includes('pre-nursery') || section.includes('playgroup') || section === 'nur';
-        const signatureUrl = isPrimary ? schoolInfo.headteacher_signature_url : schoolInfo.principal_signature_url;
-        const signatoryLabel = isPrimary ? 'Headteacher' : 'Principal';
-        return signatureUrl ? `<div class="report-signature-url"><img src="${escapeAttribute(signatureUrl)}" alt="${signatoryLabel} signature"><div class="signature-line"></div><strong>${signatoryLabel}</strong></div>` : '';
-      })()}
-      <div class="report-official-stamp"><img src="${escapeAttribute(schoolInfo.stamp_url || 'assets/sak-original-stamp.png')}" alt="S.A. Kiddies Academy official stamp"></div>
+      <div class="report-foot">
+        ${signatureUrl ? `<div class="report-signature-url"><img src="${escapeAttribute(signatureUrl)}" alt="${signatoryLabel} signature"><div class="signature-line"></div><strong>${signatoryLabel}</strong></div>` : '<div></div>'}
+        <div class="report-official-stamp"><img src="${escapeAttribute(schoolInfo.stamp_url || 'assets/sak-original-stamp.png')}" alt="Official school stamp"></div>
+      </div>
+      <div class="report-bar">Verified by QR code &middot; Scan to confirm this result is authentic</div>
     </div>
   `;
 }

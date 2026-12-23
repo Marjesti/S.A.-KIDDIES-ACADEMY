@@ -4,13 +4,14 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Verify a result</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Lora:wght@700&family=Montserrat:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="css/style.css?v=4">
-<link rel="stylesheet" href="css/dashboard.css?v=12">
+<link rel="stylesheet" href="css/dashboard.css?v=13">
 <style>
   .verify-page { min-height: 100vh; padding: 32px 20px; display: flex; justify-content: center; }
   .verify-card { max-width: 520px; width: 100%; }
   .verify-card .auth-card { padding: 28px 24px; }
-  .report-wrap { max-width: 720px; width: 100%; margin: 20px auto 0; }
+  .report-wrap { max-width: 820px; width: 100%; margin: 20px auto 0; }
   .report-table-scroll { overflow-x: auto; }
   .download-pdf-btn { margin-top: 14px; }
   .verification-authorities { position:relative; display:flex; flex-direction:column; align-items:center; justify-content:flex-start; gap:12px; margin:20px 8px 8px; padding-top:12px; border-top:1px solid #d9e2df; break-inside:avoid; page-break-inside:avoid; }
@@ -132,18 +133,27 @@
           configuredStampUrl = brandingRows[0].stamp_url || '';
         }
       } catch (_) { /* If branding is not configured yet, render the report without a stamp. */ }
-      const rowsHtml = data.map((r) => `
+      const gradeClass = (grade) => {
+        const g = String(grade || '').trim().toUpperCase();
+        const map = { 'A+': 'ap', 'A': 'a', 'B2': 'b2', 'B3': 'b3', 'C4': 'c4', 'C5': 'c5', 'C6': 'c6', 'D7': 'd7', 'E8': 'e8', 'F9': 'f9' };
+        return map[g] || ({ A: 'a', B: 'b2', C: 'c5', D: 'd7', E: 'e8', F: 'f9' })[g.charAt(0)] || '';
+      };
+      const rowsHtml = data.map((r) => {
+        const gc = gradeClass(r.grade);
+        return `
         <tr>
-          <td>${r.subject_name}</td>
-          <td style="text-align:center;">${r.ca_score ?? '--'}</td>
-          <td style="text-align:center;">${r.exam_score ?? '--'}</td>
-          <td style="text-align:center;">${r.total_score ?? '--'}</td>
-          <td style="text-align:center;">${r.grade || '--'}</td>
-          <td style="text-align:center;">${ordinal(r.subject_position)}</td>
-          <td style="text-align:center;">${r.subject_highest ?? '--'}</td>
-          <td style="text-align:center;">${r.subject_lowest ?? '--'}</td>
-        </tr>
-      `).join('');
+          <td class="subj">${r.subject_name}</td>
+          <td>${r.ca_score ?? '--'}</td>
+          <td>${r.exam_score ?? '--'}</td>
+          <td class="tot ${gc ? 't-' + gc : ''}">${r.total_score ?? '--'}</td>
+          <td>${r.grade ? `<span class="grade ${gc ? 'g-' + gc : ''}">${r.grade}</span>` : '--'}</td>
+          <td>${ordinal(r.subject_position)}</td>
+          <td>${r.subject_highest ?? '--'}</td>
+          <td>${r.subject_lowest ?? '--'}</td>
+        </tr>`;
+      }).join('');
+      const gradeScale = [['90 - 100', 'A+'], ['80 - 89', 'A'], ['75 - 79', 'B2'], ['70 - 74', 'B3'], ['65 - 69', 'C4'], ['60 - 64', 'C5'], ['50 - 59', 'C6'], ['40 - 49', 'D7'], ['30 - 39', 'E8'], ['0 - 29', 'F9']]
+        .map(([range, g]) => `<tr><td>${range}</td><td><span class="grade sm g-${gradeClass(g)}">${g}</span></td></tr>`).join('');
 
       const behaviorRow = (label, val) => `<tr><td>${label}</td><td style="text-align:center;">${val ?? '--'}</td></tr>`;
 
@@ -153,16 +163,18 @@
             <div class="report-logo">${first.school_logo_url ? `<img src="${first.school_logo_url}${first.school_logo_url.includes('?') ? '&' : '?'}cb=${Date.now()}" alt="logo">` : ''}</div>
             <div class="report-header-text">
               <h1>${first.school_name || 'School Name'}</h1>
-              ${first.school_address ? `<p class="report-address">ADDRESS: ${first.school_address}</p>` : ''}
+              ${first.school_address ? `<p class="report-address">${first.school_address}</p>` : ''}
               ${first.school_phone ? `<p class="report-phone">Tel.: ${first.school_phone}</p>` : ''}
             </div>
           </div>
-          <h2 class="report-title">REPORT SHEET</h2>
+          <h2 class="report-title"><span>REPORT SHEET</span></h2>
+          <p class="report-subtitle">${first.year_label} Academic Session &middot; ${first.term}</p>
+          <div class="report-body">
           <div class="report-meta">
-            <span><strong>NAME:</strong> ${first.student_name}</span>
-            <span><strong>CLASS:</strong> ${first.class_name || 'Unassigned'}</span>
-            <span><strong>POSITION:</strong> ${ordinal(first.overall_position)}</span>
-            <span><strong>TERM:</strong> ${first.year_label} &middot; ${first.term}</span>
+            <div><label>Student name</label><b>${first.student_name}</b></div>
+            <div><label>Class</label><b>${first.class_name || 'Unassigned'}</b></div>
+            <div><label>Position</label><b>${ordinal(first.overall_position)}</b></div>
+            <div><label>Term</label><b>${first.term}</b></div>
           </div>
 
           <div class="report-table-scroll">
@@ -194,35 +206,27 @@
 
             <div class="report-panel">
               <p class="report-panel-title">GRADE SYSTEM</p>
-              <table class="behavior-table">
-                <tr><td>90 - 100</td><td>A+</td></tr>
-                <tr><td>80 - 89</td><td>A</td></tr>
-                <tr><td>75 - 79</td><td>B2</td></tr>
-                <tr><td>70 - 74</td><td>B3</td></tr>
-                <tr><td>65 - 69</td><td>C4</td></tr>
-                <tr><td>60 - 64</td><td>C5</td></tr>
-                <tr><td>50 - 59</td><td>C6</td></tr>
-                <tr><td>40 - 49</td><td>D7</td></tr>
-                <tr><td>30 - 39</td><td>E8</td></tr>
-                <tr><td>0 - 29</td><td>F9</td></tr>
-              </table>
+              <table class="behavior-table">${gradeScale}</table>
             </div>
 
             <div class="report-panel">
               <p class="report-panel-title">SUMMARY</p>
+              <div class="summary-tiles">
+                <div><small>G. TOTAL</small><b>${first.g_total ?? '--'}</b></div>
+                <div><small>AVERAGE</small><b>${first.student_average ? Number(first.student_average).toFixed(1) + '%' : '--'}</b></div>
+              </div>
               <table class="behavior-table">
-                <tr><td>G. Total</td><td>${first.g_total ?? '--'}</td></tr>
-                <tr><td>Average</td><td>${first.student_average ? Number(first.student_average).toFixed(1) + '%' : '--'}</td></tr>
                 <tr><td>Highest avg. in class</td><td>${first.class_highest_avg ? Number(first.class_highest_avg).toFixed(1) + '%' : '--'}</td></tr>
                 <tr><td>Lowest avg. in class</td><td>${first.class_lowest_avg ? Number(first.class_lowest_avg).toFixed(1) + '%' : '--'}</td></tr>
               </table>
-              <p class="report-panel-title" style="margin-top:12px;">ATTENDANCE</p>
+              <p class="report-panel-title" style="margin-top:10px;">ATTENDANCE</p>
               <table class="behavior-table">
                 <tr><td>Days opened</td><td>${first.days_opened ?? '--'}</td></tr>
                 <tr><td>Days present</td><td>${first.days_present ?? '--'}</td></tr>
                 <tr><td>Days absent</td><td>${first.days_absent ?? '--'}</td></tr>
               </table>
             </div>
+          </div>
           </div>
 
           <div class="report-remarks">
@@ -247,6 +251,7 @@
               ${stampUrl ? `<div class="verification-stamp"><img src="${cacheBust(stampUrl)}" alt="School official stamp" onerror="this.style.display='none'"></div>` : ''}
             </div>`;
           })()}
+          <div class="report-bar">Verified by QR code &middot; This result is authentic and published by the school</div>
         </div>
 
         <button class="btn-primary download-pdf-btn" onclick="window.print()">Download as PDF</button>

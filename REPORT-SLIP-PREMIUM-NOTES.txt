@@ -1,0 +1,12 @@
+SRMS v37 - Premium report slip
+
+Changed files: css/dashboard.css (new "PREMIUM REPORT SLIP" block at the end), js/result-template.js, result-template.html, verify.html.
+No database migration needed.
+
+- School name: Lora bold serif, uppercase, on a navy header with gold accents (fonts load from Google Fonts: Lora + Montserrat).
+- Subjects bold and left aligned.
+- Grades are colour badges and the TOTAL takes the same colour: A+ dark green, A green, B2 light green, B3 olive, C4 yellow, C5 amber, C6 orange, D7 orange-red, E8 red, F9 dark red. The Grade System box uses the same colours.
+- Same design on the admin Result template page and the public verify.html page.
+- Print: one A4 page per student (tested up to 18 subjects), no blank trailing page.
+- Footer text on the slip is now neutral ("Verified by QR code").
+- Cache-busting: dashboard.css?v=15 (result-template.html), dashboard.css?v=13 (verify.html), result-template.js?v=10.
