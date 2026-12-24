@@ -1,0 +1,11 @@
+SRMS v38 - Analytics by class + chart downloads
+
+Changed: js/analytics.js (rewritten), analytics.html, css/dashboard.css (small block at the end). No database change.
+- Subject performance now has a separate chart per class (ordered Playgroup -> Senior Secondary), each with class average, pass rate and student count.
+- "Where to focus next" now appears inside each class card (strongest subject + subjects 5+ points below that class's average).
+- Dropdown: Every class (separate) / one class / All classes combined.
+- Every chart has a "Download PNG" button; "Download all charts" saves one .zip with every class chart + both attendance charts (always all classes, whatever the dropdown shows).
+- Downloaded pictures are high resolution, white background, titled with school name/session, values printed on the bars.
+- Results, attendance notes are now read in pages of 1000 (same 1000-row cap fix as the result template).
+- Bar colours follow the report-slip grade scale (green high -> red low).
+- New library: JSZip (loaded from cdn.jsdelivr.net) for the zip. If it cannot load, "Download all" saves the PNGs one by one.
