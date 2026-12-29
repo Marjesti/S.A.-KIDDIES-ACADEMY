@@ -128,6 +128,15 @@ async function onClassChange() {
   classResults = resultsRes.rows.filter((r) => String(r.status ?? '').trim().toLowerCase() === 'published');
   classNotes = notesRes.rows;
 
+  // Who has already been sent this term's result on WhatsApp (table is optional: ignored if the v40 update has not been run)
+  window._shareLogByStudent = {};
+  if (studentIdList.length) {
+    const logRes = await supabaseClient.from('result_share_log')
+      .select('student_id, sent_by_name, sent_at').eq('session_id', activeSession.id)
+      .in('student_id', studentIdList).order('sent_at', { ascending: false });
+    if (!logRes.error) (logRes.data || []).forEach((l) => { if (!window._shareLogByStudent[l.student_id]) window._shareLogByStudent[l.student_id] = l; });
+  }
+
   renderStudentList();
 }
 
@@ -199,7 +208,7 @@ function computeClassStats() {
 function renderStudentList() {
   const html = classStudents.length ? classStudents.map((s) => `
     <div class="queue-row" style="cursor:pointer;" onclick="showReportCard(${s.id})">
-      <span>${s.name}</span>
+      <span>${s.name}${sentMarkHtml(s.id)}</span>
       <span class="text-muted">${s.admission_no || ''}</span>
     </div>
   `).join('') : `<div class="empty-state">No students in this class yet.</div>`;
@@ -365,7 +374,7 @@ async function showReportCard(studentId) {
     ${reportCardHtml(student, stats, token, verifyUrl)}
     <div class="panel-toolbar" style="margin-top:12px;">
       <button class="btn-outline" onclick="window.print()">Print this report card</button>
-      ${verifyUrl ? `<button class="btn-outline" onclick="shareViaWhatsApp('${student.name.replace(/'/g, "\\'")}', '${verifyUrl}', '${student.guardian_phone || ''}')">Share via WhatsApp</button>` : ''}
+      ${verifyUrl ? `<button class="btn-outline" onclick="shareViaWhatsApp('${student.name.replace(/'/g, "\\'")}', '${verifyUrl}', '${student.guardian_phone || ''}', '${student.id}')">Share via WhatsApp</button>` : ''}
     </div>
   `;
 
@@ -434,37 +443,92 @@ function renderBulkShareQueue(tokens) {
     const phone = String(student.guardian_phone || '').trim();
     const url = token ? buildVerificationUrl(token) : '';
     const ready = Boolean(phone && url);
-    return `<div class="queue-row"><span><strong>${escapeHtml(student.name)}</strong><br><small>${escapeHtml(student.admission_no || 'No admission number')} · ${phone ? escapeHtml(phone) : 'No parent phone'}</small></span><span>${ready ? `<button class="btn-outline" onclick="shareViaWhatsApp('${escapeJsString(student.name)}','${escapeJsString(url)}','${escapeJsString(phone)}')">Open WhatsApp</button>` : `<span class="text-muted">${url ? 'Add parent phone' : 'QR/token unavailable'}</span>`}</span></div>`;
+    return `<div class="queue-row"><span><strong>${escapeHtml(student.name)}</strong><br><small>${escapeHtml(student.admission_no || 'No admission number')} · ${phone ? escapeHtml(phone) : 'No parent phone'}${sentMarkHtml(student.id, true)}</small></span><span>${ready ? `<button class="btn-outline" onclick="shareViaWhatsApp('${escapeJsString(student.name)}','${escapeJsString(url)}','${escapeJsString(phone)}','${escapeJsString(student.id)}')">Open WhatsApp</button>` : `<span class="text-muted">${url ? 'Add parent phone' : 'QR/token unavailable'}</span>`}</span></div>`;
   }).join('');
   const readyCount = classStudents.filter(s => s.guardian_phone && tokens[s.id]).length;
   target.innerHTML = `<div class="panel"><h2 class="panel-title">Share results with parents</h2><p class="text-muted">${readyCount} of ${classStudents.length} parents have a phone number and a verification link. Open WhatsApp for each parent, review the message, then tap Send. This manual mode does not send messages silently.</p><div class="panel-toolbar"><button class="btn-primary" onclick="openNextWhatsAppShare()" ${readyCount ? '' : 'disabled'}>Start parent-sharing queue (${readyCount})</button></div><div id="bulk-share-rows">${rows}</div><p class="text-muted" style="margin-top:10px;">Automated one-click delivery can be enabled after an approved WhatsApp Business provider and secure server-side credentials are configured.</p></div>`;
-  window._resultShareQueue = classStudents.filter(s => s.guardian_phone && tokens[s.id]).map(s => ({name:s.name, phone:s.guardian_phone, url:buildVerificationUrl(tokens[s.id])}));
+  window._resultShareQueue = classStudents.filter(s => s.guardian_phone && tokens[s.id]).map(s => ({id:s.id, name:s.name, phone:s.guardian_phone, url:buildVerificationUrl(tokens[s.id])}));
   window._resultShareQueueIndex = 0;
+}
+
+const WA_ADMIN_COOLDOWN_SECONDS = 30; // wait between two parents in the queue (WhatsApp flags rapid bursts)
+
+function sentMarkHtml(studentId, inline) {
+  const log = (window._shareLogByStudent || {})[studentId];
+  const text = log
+    ? `&#10003; Sent ${escapeHtml(new Date(log.sent_at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }))} by ${escapeHtml(log.sent_by_name || 'the school')}`
+    : '';
+  return `<span class="sent-mark" id="sent-mark-${escapeHtml(studentId)}" style="${inline ? 'display:block;' : 'margin-left:8px;'}">${text}</span>`;
 }
 
 function openNextWhatsAppShare() {
   const queue = window._resultShareQueue || [];
   const index = window._resultShareQueueIndex || 0;
   if (index >= queue.length) { alert('You have reached the end of the parent-sharing queue.'); return; }
+  const button = document.querySelector('#bulk-share-container .panel-toolbar button');
+  if (window._waQueueWaiting) return;
   const item = queue[index];
   window._resultShareQueueIndex = index + 1;
-  shareViaWhatsApp(item.name, item.url, item.phone);
-  const button = document.querySelector('#bulk-share-container .panel-toolbar button');
-  if (button) button.textContent = index + 1 < queue.length ? `Next parent (${index + 2} of ${queue.length})` : 'Queue opened — finish in WhatsApp';
+  shareViaWhatsApp(item.name, item.url, item.phone, item.id);
+
+  // Make the admin wait between parents instead of firing the whole class at once
+  if (button) {
+    window._waQueueWaiting = true;
+    let left = WA_ADMIN_COOLDOWN_SECONDS;
+    const label = index + 1 < queue.length ? `Next parent (${index + 2} of ${queue.length})` : 'Queue opened \u2014 finish in WhatsApp';
+    button.disabled = true;
+    const timer = setInterval(() => {
+      left -= 1;
+      if (left <= 0) {
+        clearInterval(timer); window._waQueueWaiting = false;
+        button.textContent = label; button.disabled = index + 1 >= queue.length;
+      } else {
+        button.textContent = `Wait ${left}s...`;
+      }
+    }, 1000);
+    button.textContent = `Wait ${left}s...`;
+  }
 }
 
-function shareViaWhatsApp(studentName, verifyUrl, guardianPhone) {
-  const message = `Hello! ${studentName}'s result is ready. You can view and verify it here: ${verifyUrl}`;
+// "08012345678" / "+234 801 234 5678" / "2348012345678"  ->  "2348012345678"
+function normalizeWhatsAppPhone(raw) {
+  let d = String(raw || '').replace(/[^0-9]/g, '');
+  if (!d) return '';
+  if (d.startsWith('00')) d = d.slice(2);
+  if (d.length === 11 && d.startsWith('0')) d = '234' + d.slice(1);
+  else if (d.length === 10 && /^[789]/.test(d)) d = '234' + d;
+  return d;
+}
+
+function shareViaWhatsApp(studentName, verifyUrl, guardianPhone, studentId) {
+  const school = (schoolInfo && schoolInfo.name) ? ` from ${schoolInfo.name}` : '';
+  const term = activeSession ? ` ${activeSession.term} (${activeSession.year_label})` : '';
+  const message = `Hello! This is a message${school}. ${studentName}'s${term} result is ready. You can view and verify it here: ${verifyUrl}`;
   const encodedMessage = encodeURIComponent(message);
 
   // If we have a guardian phone number, target them directly.
   // Otherwise, open a generic WhatsApp share (pick any contact/group).
-  const digitsOnly = (guardianPhone || '').replace(/[^0-9]/g, '');
+  const digitsOnly = normalizeWhatsAppPhone(guardianPhone);
   const url = digitsOnly
     ? `https://wa.me/${digitsOnly}?text=${encodedMessage}`
     : `https://wa.me/?text=${encodedMessage}`;
 
   window.open(url, '_blank');
+  if (studentId) recordAdminWhatsAppShare(studentId);
+}
+
+// Remember who has been sent a result so teachers/admin never message a parent twice by accident.
+async function recordAdminWhatsAppShare(studentId) {
+  try {
+    const real = classStudents.find((s) => String(s.id) === String(studentId));
+    if (!real) return;
+    const { data, error } = await supabaseClient.rpc('form_master_log_result_share', { p_student_id: real.id });
+    if (error) return; // feature not switched on yet, or not allowed: sharing itself already worked
+    (window._shareLogByStudent = window._shareLogByStudent || {})[real.id] = { sent_by_name: 'Admin', sent_at: data || new Date().toISOString() };
+    document.querySelectorAll(`[id="sent-mark-${studentId}"]`).forEach((el) => {
+      el.innerHTML = `&#10003; Sent ${new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short' })} by Admin`;
+    });
+  } catch (e) { /* ignore */ }
 }
 
 loadResultTemplatePage();

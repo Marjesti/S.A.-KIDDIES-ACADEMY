@@ -9,3 +9,9 @@ Changed: js/analytics.js (rewritten), analytics.html, css/dashboard.css (small b
 - Results, attendance notes are now read in pages of 1000 (same 1000-row cap fix as the result template).
 - Bar colours follow the report-slip grade scale (green high -> red low).
 - New library: JSZip (loaded from cdn.jsdelivr.net) for the zip. If it cannot load, "Download all" saves the PNGs one by one.
+
+v39 - Word report
+- New main button "Download report (Word)": builds one .docx with a title block, the whole-school chart, one section per class (stats, chart, strongest / needs-attention line), both attendance charts, and a conclusion.
+- Under every chart is a shaded "My observation" box to type your own one or two paragraphs.
+- The old zip of images is still there as the smaller "Images only (.zip)" button.
+- Built in the browser with JSZip (already used for the zip); nothing new to install. analytics.js is now ?v=5.

@@ -353,8 +353,11 @@ function renderAnalyticsBody() {
         <label for="analytics-view">Subject performance view</label>
         <select id="analytics-view" onchange="onAnalyticsViewChange()">${viewOptions}</select>
       </div>
-      <button class="btn-primary" id="download-all-btn" onclick="downloadAllCharts(this)" ${chartRegistry.length ? '' : 'disabled'}>
-        Download all charts (${chartRegistry.length - (combinedId ? 1 : 0)})
+      <button class="btn-primary" id="download-report-btn" onclick="downloadReportDocx(this)" ${chartRegistry.length ? '' : 'disabled'}>
+        Download report (Word)
+      </button>
+      <button class="btn-outline" id="download-all-btn" onclick="downloadAllCharts(this)" ${chartRegistry.length ? '' : 'disabled'}>
+        Images only (.zip)
       </button>
     </div>
 
@@ -572,5 +575,163 @@ async function downloadAllCharts(btn) {
     btn.textContent = original;
   }
 }
+
+// ---------- Word report ----------
+// Builds a real .docx (no extra library beyond JSZip): title, every chart with its figures,
+// and a shaded "My observation" box under each one for the reader's own comments.
+
+const W_NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"';
+
+function wRun(text, rpr) {
+  return `<w:r>${rpr ? `<w:rPr>${rpr}</w:rPr>` : ''}<w:t xml:space="preserve">${esc(text)}</w:t></w:r>`;
+}
+function wPara(inner, ppr) {
+  return `<w:p>${ppr ? `<w:pPr>${ppr}</w:pPr>` : ''}${inner}</w:p>`;
+}
+function wHeading(text, level) {
+  return wPara(wRun(text), `<w:pStyle w:val="Heading${level}"/>`);
+}
+function wImage(rid, id, cx, cy) {
+  return `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${id}" name="Chart ${id}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="${id}" name="chart${id}.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
+}
+// A shaded box the reader types their own understanding into.
+function wObservationBox(prompt) {
+  const box = '<w:pBdr><w:left w:val="single" w:sz="24" w:space="8" w:color="C9962B"/></w:pBdr><w:shd w:val="clear" w:color="auto" w:fill="F5F1EA"/><w:ind w:left="200"/>';
+  return wPara(wRun('My observation', '<w:b/><w:color w:val="1B2942"/><w:sz w:val="20"/>'), `<w:keepNext/>${box}<w:spacing w:before="160" w:after="0"/>`)
+    + wPara(wRun(prompt, '<w:i/><w:color w:val="8A8F98"/>'), `<w:keepNext/>${box}<w:spacing w:before="0" w:after="60" w:line="300" w:lineRule="auto"/>`)
+    + wPara('', `${box}<w:spacing w:before="0" w:after="280" w:line="300" w:lineRule="auto"/>`);
+}
+function pngSize(bytes) {
+  const v = new DataView(bytes);
+  return { w: v.getUint32(16), h: v.getUint32(20) };
+}
+
+function focusText(group) {
+  if (!group.subjectAverages.length || group.average === null) return '';
+  const strongest = group.subjectAverages[0];
+  const below = group.subjectAverages.filter((s) => s.average < group.average - 5).reverse();
+  let t = `Strongest subject: ${strongest.name} (${strongest.average.toFixed(1)}%).`;
+  if (below.length) t += ` Needs attention: ${below.map((s) => `${s.name} (${(group.average - s.average).toFixed(1)} points below the class average)`).join('; ')}.`;
+  return t;
+}
+
+async function buildReportDocx(onProgress) {
+  const st = analyticsState;
+  const files = [];       // { rid, name, bytes }
+  const body = [];
+  let imgId = 0;
+  const MAX_CX = 5940000; // 16.5 cm
+  const defsById = Object.fromEntries(chartRegistry.map((d) => [d.id, d]));
+
+  async function addChart(def) {
+    onProgress && onProgress(files.length + 1);
+    const blob = await chartPngBlob(def);
+    const bytes = await blob.arrayBuffer();
+    const { w, h } = pngSize(bytes);
+    imgId += 1;
+    const rid = `rIdImg${imgId}`;
+    files.push({ rid, name: `chart${imgId}.png`, bytes });
+    const cx = MAX_CX;
+    const cy = Math.round(MAX_CX * h / w);
+    body.push(wPara(wImage(rid, imgId, cx, cy), '<w:keepNext/><w:spacing w:before="120" w:after="60"/><w:jc w:val="center"/>'));
+  }
+  const note = (text) => body.push(wPara(wRun(text, '<w:color w:val="4B5563"/><w:sz w:val="21"/>'), '<w:keepNext/><w:spacing w:before="0" w:after="80"/>'));
+  const dateText = new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+  const sessionLabel = `${st.session.year_label} \u00b7 ${st.session.term}`;
+
+  // Title block
+  body.push(wPara(wRun(st.schoolName || 'School'), '<w:pStyle w:val="Title"/>'));
+  body.push(wPara(wRun('Academic Analytics Report'), '<w:pStyle w:val="Subtitle"/>'));
+  body.push(wPara(wRun(`${sessionLabel}   |   Prepared ${dateText}`, '<w:color w:val="6B7280"/><w:sz w:val="21"/>'), '<w:pBdr><w:bottom w:val="single" w:sz="12" w:space="6" w:color="C9962B"/></w:pBdr><w:spacing w:after="240"/>'));
+
+  // Overview
+  body.push(wHeading('Overview', 1));
+  const o = st.overall;
+  note(`Session average: ${o.average !== null ? o.average.toFixed(1) + '%' : '\u2014'}   |   Pass rate: ${o.passRate !== null ? o.passRate + '%' : '\u2014'}   |   Classes with results: ${st.classGroups.length}`);
+  if (defsById['subject-school-wide']) {
+    body.push(wHeading('Subject performance \u2014 all classes combined', 2));
+    await addChart(defsById['subject-school-wide']);
+  }
+  body.push(wObservationBox('Write your overall understanding of the school\u2019s performance here (one or two paragraphs).'));
+
+  // One section per class
+  if (st.classGroups.length) body.push(wHeading('Subject performance by class', 1));
+  for (const g of st.classGroups) {
+    body.push(wHeading(g.name, 2));
+    note(`Class average ${g.average !== null ? g.average.toFixed(1) + '%' : '\u2014'}   |   Pass rate ${g.passRate !== null ? g.passRate + '%' : '\u2014'}   |   ${g.students} student${g.students === 1 ? '' : 's'}${g.section ? '   |   ' + g.section : ''}`);
+    await addChart(defsById[g.chartId]);
+    const f = focusText(g);
+    if (f) body.push(wPara(wRun(f, '<w:sz w:val="20"/>'), '<w:keepNext/><w:spacing w:before="0" w:after="60"/>'));
+    body.push(wObservationBox(`Write your understanding of ${g.name}\u2019s performance here.`));
+  }
+
+  // Attendance
+  if (defsById['attendance-trend'] || defsById['attendance-by-class']) {
+    body.push(wPara('', '<w:pageBreakBefore/>'));
+    body.push(wHeading('Attendance', 1));
+  }
+  if (defsById['attendance-trend']) {
+    body.push(wHeading('Trend across terms', 2));
+    await addChart(defsById['attendance-trend']);
+    body.push(wObservationBox('Write your understanding of the attendance trend here.'));
+  }
+  if (defsById['attendance-by-class']) {
+    body.push(wHeading('Attendance by class this term', 2));
+    await addChart(defsById['attendance-by-class']);
+    body.push(wObservationBox('Write your understanding of attendance across classes here.'));
+  }
+
+  // Closing
+  body.push(wHeading('Conclusion and recommendations', 1));
+  body.push(wObservationBox('Write your conclusion and what the school should do next here.'));
+
+  const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${W_NS}><w:body>${body.join('')}<w:sectPr><w:footerReference w:type="default" r:id="rIdFooter"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="567" w:footer="567" w:gutter="0"/></w:sectPr></w:body></w:document>`;
+
+  const footerXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:ftr ${W_NS}>${wPara(wRun(`${st.schoolName ? st.schoolName + '  |  ' : ''}Analytics report  |  Page `, '<w:color w:val="8A8F98"/><w:sz w:val="16"/>') + '<w:r><w:rPr><w:color w:val="8A8F98"/><w:sz w:val="16"/></w:rPr><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:rPr><w:color w:val="8A8F98"/><w:sz w:val="16"/></w:rPr><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:rPr><w:color w:val="8A8F98"/><w:sz w:val="16"/></w:rPr><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:rPr><w:color w:val="8A8F98"/><w:sz w:val="16"/></w:rPr><w:t>1</w:t></w:r><w:r><w:rPr><w:color w:val="8A8F98"/><w:sz w:val="16"/></w:rPr><w:fldChar w:fldCharType="end"/></w:r>', '<w:jc w:val="center"/>')}</w:ftr>`;
+
+  const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles ${W_NS}>
+<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang w:val="en-GB"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>
+<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>
+<w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:before="0" w:after="40"/></w:pPr><w:rPr><w:rFonts w:ascii="Cambria" w:hAnsi="Cambria"/><w:b/><w:color w:val="1B2942"/><w:sz w:val="52"/><w:szCs w:val="52"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Subtitle"><w:name w:val="Subtitle"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:after="60"/></w:pPr><w:rPr><w:color w:val="C9962B"/><w:b/><w:spacing w:val="40"/><w:sz w:val="28"/><w:szCs w:val="28"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:pBdr><w:bottom w:val="single" w:sz="8" w:space="3" w:color="C9962B"/></w:pBdr><w:spacing w:before="360" w:after="140"/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:rFonts w:ascii="Cambria" w:hAnsi="Cambria"/><w:b/><w:color w:val="1B2942"/><w:sz w:val="34"/><w:szCs w:val="34"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="280" w:after="60"/><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:color w:val="1B2942"/><w:sz w:val="27"/><w:szCs w:val="27"/></w:rPr></w:style>
+</w:styles>`;
+
+  const contentTypes = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/></Types>`;
+  const rootRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`;
+  const docRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rIdFooter" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>${files.map((f) => `<Relationship Id="${f.rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/${f.name}"/>`).join('')}</Relationships>`;
+
+  const zip = new JSZip();
+  zip.file('[Content_Types].xml', contentTypes);
+  zip.file('_rels/.rels', rootRels);
+  zip.file('word/document.xml', documentXml);
+  zip.file('word/styles.xml', stylesXml);
+  zip.file('word/footer1.xml', footerXml);
+  zip.file('word/_rels/document.xml.rels', docRels);
+  files.forEach((f) => zip.file(`word/media/${f.name}`, f.bytes));
+  return zip.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', compression: 'DEFLATE' });
+}
+
+async function downloadReportDocx(btn) {
+  if (typeof JSZip === 'undefined') {
+    alert('The document builder could not load (check your internet connection), so the Word report is unavailable. Use "Images only" instead.');
+    return;
+  }
+  const original = btn.textContent;
+  btn.disabled = true;
+  try {
+    const total = chartRegistry.length;
+    const blob = await buildReportDocx((n) => { btn.textContent = `Building report... ${Math.min(n, total)} of ${total}`; });
+    const stamp = safeFile(analyticsState.session.year_label.replace(/[\/]/g, '-') + '_' + analyticsState.session.term);
+    saveBlob(blob, `Analytics-report_${stamp}.docx`);
+  } catch (err) {
+    alert('Could not build the report: ' + (err.message || err));
+  } finally {
+    btn.disabled = false;
+    btn.textContent = original;
+  }
+}
+
 
 loadAnalyticsPage();

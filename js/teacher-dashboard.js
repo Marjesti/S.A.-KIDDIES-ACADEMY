@@ -90,6 +90,7 @@ function setupTeacherMenu() {
     items.push(teacherMenuItem('mark-book', 'Class Mark Book', '▤', null, 'mark-book.html'));
     items.push(teacherMenuItem('approval', 'Approve Results', '✓', 'teacher-approval'));
     items.push(teacherMenuItem('notes', 'Report Card Notes', '▧', 'teacher-notes'));
+    items.push(teacherMenuItem('share', 'Send Results', '➤', 'teacher-share-results'));
     if (formMasterStudentEditEnabled) {
       items.push(teacherMenuItem('students', 'Manage Students', '♙', 'teacher-students'));
     }
@@ -655,6 +656,7 @@ function renderDashboard() {
     ` : ''}
     ${teacherRecord.form_master_class_id ? renderFormMasterApprovalPanel() : ''}
     ${teacherRecord.form_master_class_id ? renderFormMasterNotesPanel() : ''}
+    ${teacherRecord.form_master_class_id && typeof renderFormMasterSharePanel === 'function' ? renderFormMasterSharePanel() : ''}
 
     ${activeSession ? `
     <div class="panel teacher-dashboard-section" id="teacher-submit-results" ${editingResultId ? 'style="display:none;"' : ''}>

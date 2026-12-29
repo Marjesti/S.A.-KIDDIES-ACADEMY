@@ -1,0 +1,23 @@
+SRMS v40 - Form masters send their own class's results on WhatsApp
+
+STEP 1 (once, in Supabase): open SQL Editor, paste the whole of sql/v40-teacher-whatsapp-sharing.sql and Run.
+        It only ADDS things (1 table + 3 functions). Safe to run twice. Nothing existing is changed.
+        Until it is run, the teacher "Send Results" page tells the teacher it is not switched on yet,
+        and everything else keeps working exactly as before.
+STEP 2: deploy the zip as usual (re-enter Supabase URL/key in js/config.js).
+
+TEACHER (form masters only): menu > "Send Results"
+- Lists only their own class: Ready / Sent / Results not published / No phone number.
+- "Open WhatsApp" opens a chat with a ready-written message from the teacher; the teacher presses Send in WhatsApp.
+- 30 seconds wait between parents, 30 parents per teacher per day (edit WA_COOLDOWN_SECONDS / WA_DAILY_CAP at the top of js/teacher-share.js).
+  The database also hard-stops a teacher at 60 per rolling 24 hours.
+- Every open is recorded. "Sent" shows on the list; "Send again" asks first; "Undo" removes your own mark if you closed WhatsApp without sending.
+
+ADMIN (Result template page)
+- Each student shows "Sent <date> by <name>" so nobody is messaged twice.
+- The "Start parent-sharing queue" button now waits 30 seconds between parents.
+- Phone numbers are converted for WhatsApp (08012345678 -> 2348012345678).
+- Message now names the school and term.
+
+FILES: sql/v40-teacher-whatsapp-sharing.sql, js/teacher-share.js (new), js/teacher-dashboard.js, teacher-dashboard.html,
+       js/result-template.js, result-template.html, css/dashboard.css
